@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 The LineageOS Project
+ * SPDX-FileCopyrightText: 2025-2026 The LineageOS Project
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -12,14 +12,9 @@
 #include <TouchscreenGestureConfig.h>
 
 using ::android::base::ReadFileToString;
+using ::android::base::Tokenize;
 using ::android::base::Trim;
 using ::android::base::WriteStringToFile;
-
-namespace {
-
-constexpr const char* kGestureEnableIndepPath = "/proc/touchpanel/double_tap_enable_indep";
-
-}  // anonymous namespace
 
 namespace aidl {
 namespace vendor {
@@ -43,32 +38,37 @@ ndk::ScopedAStatus TouchscreenGesture::getSupportedGestures(std::vector<Gesture>
 }
 
 ndk::ScopedAStatus TouchscreenGesture::setGestureEnabled(const Gesture& gesture, bool enabled) {
-    int contents = 0;
-
-    if (std::string tmp; mOplusTouch) {
-        mOplusTouch->touchReadNodeFile(OplusTouchConstants::DEFAULT_TP_IC_ID,
-                                       OplusTouchConstants::DOUBLE_TAP_INDEP_NODE, &tmp);
-        contents = std::stoi(tmp, nullptr, 16);
-    } else if (ReadFileToString(kGestureEnableIndepPath, &tmp)) {
-        contents = std::stoi(Trim(tmp), nullptr, 16);
-    } else {
-        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
-    }
-
-    if (enabled) {
-        contents |= (1 << (gesture.keycode - kGestureStartKey));
-    } else {
-        contents &= ~(1 << (gesture.keycode - kGestureStartKey));
-    }
+    const auto updateMask = [&](int contents) {
+        const int bit = 1 << (gesture.keycode - kGestureStartKey);
+        return enabled ? contents | bit : contents & ~bit;
+    };
 
     if (mOplusTouch) {
+        std::string tmp;
+        mOplusTouch->touchReadNodeFile(OplusTouchConstants::DEFAULT_TP_IC_ID,
+                                       OplusTouchConstants::DOUBLE_TAP_INDEP_NODE, &tmp);
+        const int contents = updateMask(std::stoi(tmp, nullptr, 16));
         mOplusTouch->touchWriteNodeFileOneWay(OplusTouchConstants::DEFAULT_TP_IC_ID,
-                                              OplusTouchConstants::DOUBLE_TAP_ENABLE_NODE, "1");
+                                             OplusTouchConstants::DOUBLE_TAP_ENABLE_NODE, "1");
         mOplusTouch->touchWriteNodeFileOneWay(OplusTouchConstants::DEFAULT_TP_IC_ID,
-                                              OplusTouchConstants::DOUBLE_TAP_INDEP_NODE,
-                                              std::to_string(contents));
-    } else if (!WriteStringToFile(std::to_string(contents), kGestureEnableIndepPath, true)) {
-        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+                                             OplusTouchConstants::DOUBLE_TAP_INDEP_NODE,
+                                             std::to_string(contents));
+    } else {
+        const auto nodes = Tokenize(GESTURE_ENABLE_INDEP_NODES, " ");
+        if (nodes.empty()) {
+            return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+        }
+
+        for (const auto& node : nodes) {
+            std::string tmp;
+            if (!ReadFileToString(node, &tmp)) {
+                return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+            }
+            const int contents = updateMask(std::stoi(Trim(tmp), nullptr, 16));
+            if (!WriteStringToFile(std::to_string(contents), node, true)) {
+                return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
+            }
+        }
     }
 
     return ndk::ScopedAStatus::ok();
